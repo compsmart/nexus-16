@@ -1,0 +1,46 @@
+hsm:
+  d_model: 256
+  n_layers: 2
+  metric_hidden: 128
+  scale_net_hidden: 128
+  scale_net_depth: 2
+  generator_scale: 0.01
+amm:
+  n_slots: 256
+  d_key: 128
+  d_value: 256
+  top_k_read: 5
+factgraph:
+  bm25_top_k: 20
+  max_hops: 5
+  min_confidence: 0.5
+router:
+  rank_threshold: null
+  fallback_mode: dual_query
+answering:
+  use_gemini: true
+  evidence_top_k: 20
+sleep:
+  acquisition:
+    optimizer: muon
+    lr: 0.0003
+    replay_ratio: 1.0
+    early_stopping: udcs
+  consolidation:
+    optimizer: adamw_sleepopt
+    adamw_lr: 0.01
+    muon_lr: 0.0003
+    chain_ratio: 0.50
+    buffer_strategy: sqrt_adaptive
+    buffer_base_size: 64
+    replay_min_doms_lte7: 4
+    replay_min_doms_gte8: 64
+ingestion:
+  extraction_model: gemini-2.5-flash-lite
+  extraction_passes: 2
+  format_variants: 4
+  google_api_key: null
+  google_api_key_env: GOOGLE_API_KEY
+storage:
+  sqlite_path: artifacts/nexus16.sqlite
+  artifacts_dir: artifacts
