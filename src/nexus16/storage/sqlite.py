@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from nexus16.types import CycleMetrics, Fact
+from nexus16.types import ChainSample, CycleMetrics, Fact
 
 
 class SQLiteStore:
@@ -40,6 +40,20 @@ class SQLiteStore:
                 extraction_enrichment REAL,
                 metadata_json TEXT
             );
+            CREATE TABLE IF NOT EXISTS chain_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cycle INTEGER,
+                text TEXT NOT NULL,
+                triples_json TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                format TEXT NOT NULL DEFAULT 'sentence',
+                source_query TEXT,
+                confidence REAL NOT NULL,
+                consumed_in_cycle INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_chain_log_unconsumed
+                ON chain_log(consumed_in_cycle);
             """
         )
         self.conn.commit()
@@ -132,6 +146,96 @@ class SQLiteStore:
                 )
             )
         return facts
+
+    def log_chain(
+        self,
+        sample: ChainSample,
+        *,
+        source_query: str,
+        cycle: int,
+        confidence: float,
+    ) -> int:
+        triples_json = json.dumps(
+            [
+                {
+                    "subject": t.subject,
+                    "relation": t.relation,
+                    "object": t.object,
+                    "confidence": t.confidence,
+                    "source": t.source,
+                    "kind": t.kind,
+                    "metadata": t.metadata,
+                }
+                for t in sample.triples
+            ]
+        )
+        cursor = self.conn.execute(
+            """
+            INSERT INTO chain_log(
+                cycle, text, triples_json, domain, direction, format,
+                source_query, confidence, consumed_in_cycle
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                cycle,
+                sample.text,
+                triples_json,
+                sample.domain,
+                sample.direction,
+                sample.format,
+                source_query,
+                float(confidence),
+            ),
+        )
+        self.conn.commit()
+        return int(cursor.lastrowid)
+
+    def unconsumed_chains(self) -> list[tuple[int, ChainSample]]:
+        rows = self.conn.execute(
+            """
+            SELECT id, text, triples_json, domain, direction, format
+            FROM chain_log
+            WHERE consumed_in_cycle IS NULL
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        out: list[tuple[int, ChainSample]] = []
+        for row in rows:
+            triples_data = json.loads(row["triples_json"])
+            triples = [
+                Fact(
+                    subject=t["subject"],
+                    relation=t["relation"],
+                    object=t["object"],
+                    confidence=t.get("confidence", 1.0),
+                    source=t.get("source", ""),
+                    kind=t.get("kind", "explicit"),
+                    metadata=t.get("metadata", {}) or {},
+                )
+                for t in triples_data
+            ]
+            out.append((
+                int(row["id"]),
+                ChainSample(
+                    text=row["text"],
+                    triples=triples,
+                    domain=row["domain"],
+                    direction=row["direction"],
+                    format=row["format"],
+                ),
+            ))
+        return out
+
+    def mark_chains_consumed(self, ids: list[int], cycle: int) -> None:
+        if not ids:
+            return
+        placeholders = ",".join("?" * len(ids))
+        self.conn.execute(
+            f"UPDATE chain_log SET consumed_in_cycle = ? WHERE id IN ({placeholders})",
+            (cycle, *ids),
+        )
+        self.conn.commit()
 
     def list_metrics(self) -> list[CycleMetrics]:
         rows = self.conn.execute(

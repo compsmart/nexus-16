@@ -1,10 +1,43 @@
+# Secrets -- never commit. Use .env.example as the template.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Python
 __pycache__/
-.pytest_cache/
+*.py[cod]
+*.egg
 *.egg-info/
 build/
 dist/
-artifacts/
-*.sqlite
-*.sqlite3
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Model weights and training artifacts -- rebuild with the seed/train scripts
 *.pt
 *.pth
+*.safetensors
+*.ckpt
+artifacts/
+checkpoints/
+nexus_checkpoint/
+
+# Local databases and caches
+*.sqlite
+*.sqlite3
+*.db
+.cache/
+
+# Logs and scratch
+*.log
+.claude/
+
+# Large third-party dataset -- download separately, not part of the demo
+data/hotpot_dev_distractor_v1.json

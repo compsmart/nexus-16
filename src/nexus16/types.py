@@ -50,6 +50,15 @@ class RetrievalResult:
 
 
 @dataclass(slots=True)
+class ChainSample:
+    text: str
+    triples: list[Fact]
+    domain: str = "default"
+    direction: str = "forward"
+    format: str = "sentence"
+
+
+@dataclass(slots=True)
 class CycleMetrics:
     cycle: int
     ingested_facts: int

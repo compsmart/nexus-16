@@ -7,7 +7,7 @@ import networkx as nx
 from rank_bm25 import BM25Okapi
 
 from nexus16.types import Fact, RetrievalResult
-from nexus16.utils import tokenize
+from nexus16.utils import tokenize, tokenize_for_search
 
 
 STOPWORDS = {
@@ -41,23 +41,9 @@ STOPWORDS = {
 
 
 class RelationRegistry:
-    def __init__(self):
-        self.aliases = {
-            "capital": "capital_of",
-            "capital of": "capital_of",
-            "has capital": "has_capital",
-            "currency": "uses_currency",
-            "uses": "uses_currency",
-            "borders": "borders",
-            "border": "borders",
-            "flows through": "flows_through",
-            "located in": "located_in",
-            "is a": "is_a",
-        }
-
     def resolve(self, relation_text: str) -> str:
         normalized = " ".join(tokenize(relation_text))
-        return self.aliases.get(normalized, normalized.replace(" ", "_"))
+        return normalized.replace(" ", "_")
 
 
 @dataclass(slots=True)
@@ -75,13 +61,13 @@ class BM25Prefilter:
     def rebuild(self, facts: Iterable[Fact]) -> None:
         self.facts = list(facts)
         self.documents = [fact.as_sentence() for fact in self.facts]
-        tokenized = [tokenize(doc) for doc in self.documents]
+        tokenized = [tokenize_for_search(doc) for doc in self.documents]
         self.index = BM25Okapi(tokenized) if tokenized else None
 
     def search(self, query: str) -> list[Fact]:
         if self.index is None:
             return []
-        scores = self.index.get_scores(tokenize(query))
+        scores = self.index.get_scores(tokenize_for_search(query))
         ranked = sorted(range(len(scores)), key=lambda idx: scores[idx], reverse=True)
         return [self.facts[idx] for idx in ranked[: self.top_k]]
 
@@ -165,6 +151,37 @@ class FactGraph:
             kind=fact.kind,
         )
 
+    def add_facts(self, facts: list[Fact]) -> list[Fact]:
+        """Bulk insert with a single BM25 rebuild at the end.
+
+        `add_fact` (and its `add_relation` backing) calls `bm25.rebuild` on
+        every insert, making ingestion O(n²). For corpora >100 facts the
+        quadratic term dominates (`probe_scale.py` showed 2.77s at n=1000).
+        Use `add_facts` when you have a known batch of facts to insert.
+        """
+        added: list[Fact] = []
+        for fact in facts:
+            resolved = self.registry.resolve(fact.relation)
+            self.add_entity(fact.subject)
+            self.add_entity(fact.object)
+            stored = Fact(
+                subject=fact.subject,
+                relation=resolved,
+                object=fact.object,
+                confidence=fact.confidence,
+                source=fact.source,
+                kind=fact.kind,
+                metadata=fact.metadata,
+            )
+            self.graph.add_edge(
+                fact.subject, fact.object, key=resolved, relation=resolved, fact=stored
+            )
+            self.facts.append(stored)
+            added.append(stored)
+        if added:
+            self.bm25.rebuild(self.facts)
+        return added
+
     def traverse(self, start_entity: str, relation_chain: list[str]) -> str | None:
         path = self.traverse_path(start_entity, relation_chain)
         if path is None:
@@ -210,15 +227,61 @@ class FactGraph:
                 )
         return None
 
+    def suggest_relation_chain(
+        self,
+        query: str,
+        *,
+        max_hops: int = 2,
+        max_candidates: int = 5,
+    ) -> list[tuple[str, list[str]]]:
+        if max_hops < 2:
+            return []
+        seeds = self.bm25.search(query)
+        suggestions: list[tuple[str, list[str]]] = []
+        seen: set[tuple[str, tuple[str, ...]]] = set()
+        for seed in seeds:
+            mid = seed.object
+            if mid not in self.graph:
+                continue
+            for _, _, key, data in self.graph.out_edges(mid, keys=True, data=True):
+                second = data.get("fact")
+                if second is None:
+                    continue
+                if second.confidence < self.min_confidence:
+                    continue
+                chain = (seed.relation, second.relation)
+                dedup_key = (seed.subject, chain)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                suggestions.append((seed.subject, list(chain)))
+                if len(suggestions) >= max_candidates:
+                    return suggestions
+        return suggestions
+
     def query(self, query: str) -> RetrievalResult:
         hits = self.bm25.search(query)
         if not hits:
             return RetrievalResult(answer="", route="factgraph", confidence=0.0)
-        scored = [
-            (fact, self._query_score(query, fact))
-            for fact in hits
-        ]
-        scored = [(fact, score) for fact, score in scored if score > 0.0]
+        query_content = self._content_tokens(query)
+        scored: list[tuple[Fact, float, float]] = []
+        for fact in hits:
+            score = self._query_score(query, fact)
+            if score <= 0.0:
+                continue
+            # Subject coverage: fraction of the subject's tokens that appear
+            # in the query. Prefers tight matches when the query mentions a
+            # subject substring — query "what is New York" should pick the
+            # "New York" entity (coverage=1.0), not "New York City"
+            # (coverage=0.67). Subject-only because the query verb usually
+            # points at the subject; using subject ∪ object hides the signal
+            # whenever a token appears on both sides.
+            subj_tokens = self._content_tokens(fact.subject)
+            coverage = (
+                len(query_content & subj_tokens) / max(1, len(subj_tokens))
+                if subj_tokens else 0.0
+            )
+            scored.append((fact, score, coverage))
         if not scored:
             return RetrievalResult(
                 answer="",
@@ -226,15 +289,23 @@ class FactGraph:
                 confidence=0.0,
                 metadata={"reason": "no_entity_or_relation_match"},
             )
-        scored.sort(key=lambda item: item[1], reverse=True)
-        best, best_score = scored[0]
+        # Sort by (score, coverage, confidence, canonical_key) descending.
+        # score: token-overlap weight (existing).
+        # coverage: tight-match preference (new — for substring-collision cases).
+        # confidence: contradictory-fact tiebreak (tick-10 fix).
+        # canonical_key: full determinism across reloads.
+        scored.sort(
+            key=lambda item: (item[1], item[2], item[0].confidence, item[0].canonical_key),
+            reverse=True,
+        )
+        best, best_score, _ = scored[0]
         answer = self._answer_for_query(query, best)
         return RetrievalResult(
             answer=answer,
             route="factgraph",
             confidence=self._score_to_confidence(best_score, best),
             sources=[best.source] if best.source else [],
-            evidence=[fact for fact, _ in scored[:5]],
+            evidence=[fact for fact, _, _ in scored[:5]],
             metadata={"match_score": best_score},
         )
 
@@ -248,30 +319,37 @@ class FactGraph:
             return 0.0
 
         relation_score = float(len(query_tokens & relation_tokens))
-        if "capital" in query_tokens and fact.relation in {"capital_of", "has_capital"}:
-            relation_score += 2.0
-        if {"currency", "money"} & query_tokens and fact.relation == "uses_currency":
-            relation_score += 2.0
-        if {"border", "borders", "bordering"} & query_tokens and fact.relation == "borders":
-            relation_score += 2.0
 
-        return float(entity_overlap * 3.0 + relation_score)
+        # Unmatched-content penalty: content tokens in the query that aren't
+        # in the fact's entity or relation token sets. Without this, queries
+        # like "national_dance of France" return "Paris" at 0.6 confidence
+        # because "France" alone gets entity_overlap=1, ignoring that the
+        # requested relation isn't present in any fact for this entity.
+        # Normalize possessive forms so "Hamlet's" doesn't count as unmatched
+        # when "Hamlet" already matches the subject.
+        def _strip_pos(toks: set[str]) -> set[str]:
+            return {(t[:-2] if t.endswith("'s") and len(t) > 2 else t) for t in toks}
+
+        unmatched = _strip_pos(query_tokens) - _strip_pos(
+            subject_tokens | object_tokens | relation_tokens
+        )
+        # Cap the penalty at one unmatched token's worth: enough to drop a
+        # mismatched-relation query below the tau threshold, but not so much
+        # that legitimate synonym queries ("how many people in Tokyo" — many
+        # unmatched but the fact still answers it) are zeroed out.
+        unmatched_penalty = min(1, len(unmatched)) * 1.5
+
+        return float(entity_overlap * 3.0 + relation_score - unmatched_penalty)
 
     def _score_to_confidence(self, score: float, fact: Fact) -> float:
         retrieval_confidence = min(0.99, score / 5.0)
         return round(retrieval_confidence * fact.confidence, 3)
 
     def _content_tokens(self, text: str) -> set[str]:
-        return {token for token in tokenize(text) if token not in STOPWORDS}
+        # tokenize_for_search emits both "france's" and "france" so that
+        # possessive query forms (e.g. "France's capital") match facts whose
+        # subject/object are the bare entity ("France").
+        return {token for token in tokenize_for_search(text) if token not in STOPWORDS}
 
     def _answer_for_query(self, query: str, fact: Fact) -> str:
-        query_tokens = set(tokenize(query))
-        relation_tokens = set(tokenize(fact.relation.replace("_", " ")))
-        subject_tokens = set(tokenize(fact.subject))
-        object_tokens = set(tokenize(fact.object))
-        if "capital" in query_tokens or "capital" in relation_tokens:
-            if fact.relation == "capital_of" and object_tokens & query_tokens:
-                return fact.subject
-            if fact.relation == "has_capital" and subject_tokens & query_tokens:
-                return fact.object
         return fact.object

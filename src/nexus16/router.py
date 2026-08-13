@@ -79,9 +79,9 @@ class QueryRankRouter:
 
     def _is_multihop(self, query: str) -> bool:
         lowered = query.lower()
-        markers = ["through", "via", "whose", "which country", "what is the capital of the country"]
-        return any(marker in lowered for marker in markers) or len(re.findall(r"\bof\b", lowered)) >= 2
+        of_count = len(re.findall(r"\bof\b", lowered))
+        possessive_count = len(re.findall(r"\b\w+'s\b", lowered))
+        return (of_count + possessive_count) >= 2
 
     def _is_comparison(self, query: str) -> bool:
-        lowered = query.lower()
-        return any(word in lowered for word in ["compare", "larger", "smaller", "more than", "less than", "highest"])
+        return False

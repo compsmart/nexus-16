@@ -20,6 +20,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "factgraph": {"bm25_top_k": 20, "max_hops": 5, "min_confidence": 0.5},
     "router": {"rank_threshold": None, "fallback_mode": "dual_query"},
     "answering": {"use_gemini": True, "evidence_top_k": 20},
+    "inference": {
+        "iterative_multihop": True,
+        "multihop_confidence_tau": 0.6,
+        "multihop_max_hops": 3,
+        "multihop_max_candidates": 5,
+        "abstain_threshold": 0.5,
+    },
     "sleep": {
         "acquisition": {
             "optimizer": "muon",

@@ -20,6 +20,20 @@ router:
 answering:
   use_gemini: true
   evidence_top_k: 20
+inference:
+  # Default true: the iterative multi-hop path is paraphrase-robust and
+  # validated end-to-end at 113/114 deterministic probe queries. Single-pass
+  # mode returns the bridge fact at high confidence on hop-2 questions
+  # (e.g. "continent of capital of France" → "Paris") which is confidently
+  # wrong for the user.
+  iterative_multihop: true
+  multihop_confidence_tau: 0.6
+  multihop_max_hops: 3
+  multihop_max_candidates: 5
+  # Below this confidence the engine returns answer="" with route="abstain"
+  # and stashes the original answer in metadata["abstained_answer"]. Set to
+  # 0.0 to disable.
+  abstain_threshold: 0.5
 sleep:
   acquisition:
     optimizer: muon
@@ -30,7 +44,15 @@ sleep:
     optimizer: adamw_sleepopt
     adamw_lr: 0.01
     muon_lr: 0.0003
-    chain_ratio: 0.50
+    # D-3017: 20% chain fraction is the joint composition+retention optimum
+    # (0.97 EM, perfect hop1). 50% — the prior default — sits in the
+    # retention-degradation zone.
+    chain_ratio: 0.20
+    chain_ratio_min: 0.10
+    pc_loss_enabled: true
+    pc_loss_weight: 0.5
+    sampling_strategy: random_shuffle
+    dual_format_chains: true
     buffer_strategy: sqrt_adaptive
     buffer_base_size: 64
     replay_min_doms_lte7: 4

@@ -1,0 +1,59 @@
+{
+  "_comment": "Pre-loaded demo corpus for NEXUS-16. Seeded as triples via scripts/seed_demo.py, so no GOOGLE_API_KEY is required -- the Gemini path is only needed for raw-text ingestion.",
+  "domains": {
+    "geography": [
+      ["France", "has_capital", "Paris"],
+      ["Paris", "located_in", "Europe"],
+      ["Japan", "has_capital", "Tokyo"],
+      ["Tokyo", "located_in", "Asia"],
+      ["Brazil", "has_capital", "Brasilia"],
+      ["Brasilia", "located_in", "South_America"],
+      ["Egypt", "has_capital", "Cairo"],
+      ["Cairo", "located_in", "Africa"],
+      ["Australia", "has_capital", "Canberra"],
+      ["Canberra", "located_in", "Oceania"]
+    ],
+    "companies": [
+      ["Apple", "headquartered_in", "Cupertino"],
+      ["Cupertino", "located_in", "California"],
+      ["California", "located_in", "United_States"],
+      ["Apple", "has_ceo", "Tim_Cook"],
+      ["Microsoft", "headquartered_in", "Redmond"],
+      ["Redmond", "located_in", "Washington_State"],
+      ["Washington_State", "located_in", "United_States"],
+      ["Microsoft", "has_ceo", "Satya_Nadella"],
+      ["Satya_Nadella", "born_in", "Hyderabad"],
+      ["Hyderabad", "located_in", "India"],
+      ["Nvidia", "headquartered_in", "Santa_Clara"],
+      ["Santa_Clara", "located_in", "California"],
+      ["Nvidia", "has_ceo", "Jensen_Huang"]
+    ],
+    "science": [
+      ["Marie_Curie", "discovered", "Radium"],
+      ["Marie_Curie", "won", "Nobel_Prize_Physics"],
+      ["Nobel_Prize_Physics", "awarded_by", "Swedish_Academy"],
+      ["Swedish_Academy", "located_in", "Stockholm"],
+      ["Stockholm", "located_in", "Sweden"],
+      ["Alan_Turing", "invented", "Turing_Machine"],
+      ["Alan_Turing", "studied_at", "Kings_College"],
+      ["Kings_College", "part_of", "Cambridge_University"],
+      ["Cambridge_University", "located_in", "England"],
+      ["England", "part_of", "United_Kingdom"]
+    ]
+  },
+  "demo_questions": [
+    {"domain": "geography", "q": "capital of France", "expect": "Paris", "hops": 1},
+    {"domain": "geography", "q": "What is the capital of France?", "expect": "Paris", "hops": 1},
+    {"domain": "geography", "q": "What is France's capital city?", "expect": "Paris", "hops": 1},
+    {"domain": "geography", "q": "Which city is the capital of Japan?", "expect": "Tokyo", "hops": 1},
+    {"domain": "geography", "q": "CAPITAL OF BRAZIL.", "expect": "Brasilia", "hops": 1},
+    {"domain": "geography", "q": "continent of capital of France", "expect": "Europe", "hops": 2},
+    {"domain": "geography", "q": "located_in of capital of Japan", "expect": "Asia", "hops": 2},
+    {"domain": "geography", "q": "located_in of has_capital of Egypt", "expect": "Africa", "hops": 2},
+    {"domain": "geography", "q": "continent of capital of Australia", "expect": "Oceania", "hops": 2},
+    {"domain": "companies", "q": "headquartered_in of Apple", "expect": "Cupertino", "hops": 1},
+    {"domain": "companies", "q": "has_ceo of Microsoft", "expect": "Satya_Nadella", "hops": 1},
+    {"domain": "science", "q": "discovered of Marie_Curie", "expect": "Radium", "hops": 1},
+    {"domain": "", "q": "Who is the king of Atlantis?", "expect": "", "hops": 0}
+  ]
+}

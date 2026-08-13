@@ -179,13 +179,34 @@ function renderQuery(payload) {
   const evidence = result.evidence || [];
   const evidenceText = evidence.map((fact) => `${fact.subject} ${fact.relation} ${fact.object}`).join("\n");
   els.queryResult.classList.remove("empty");
+
+  let answerHtml;
+  const meta = result.metadata || {};
+  if (result.route === "abstain") {
+    const guess = meta.abstained_answer;
+    const threshold = meta.abstain_threshold;
+    if (guess) {
+      answerHtml = `
+        <div class="answer abstain">Not confident enough to answer.</div>
+        <div class="meta-line">best guess <em>${escapeHtml(String(guess))}</em> at confidence ${Number(result.confidence || 0).toFixed(3)} (threshold ${Number(threshold || 0).toFixed(2)})</div>
+      `;
+    } else {
+      answerHtml = `<div class="answer abstain">No answer found.</div>`;
+    }
+  } else {
+    answerHtml = `
+      <div class="answer">${escapeHtml(result.answer || "No answer")}</div>
+      <div class="meta-line">route ${escapeHtml(result.route)} - confidence ${Number(result.confidence || 0).toFixed(3)}</div>
+    `;
+  }
+
   els.queryResult.innerHTML = `
-    <div class="answer">${escapeHtml(result.answer || "No answer")}</div>
-    <div class="meta-line">route ${escapeHtml(result.route)} - confidence ${Number(result.confidence || 0).toFixed(3)}</div>
+    ${answerHtml}
     ${evidenceText ? `<pre>${escapeHtml(evidenceText)}</pre>` : ""}
   `;
   if (memoryGraph) {
-    memoryGraph.focusFromAnswer(result.answer || "", evidence);
+    const focusAnswer = result.answer || meta.abstained_answer || "";
+    memoryGraph.focusFromAnswer(focusAnswer, evidence);
   }
 }
 

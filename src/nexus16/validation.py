@@ -8,11 +8,17 @@ from pathlib import Path
 import torch
 
 from nexus16.engine import Nexus16Engine
-from nexus16.amm import AssociativeMemoryModule
+from nexus16.amm import AMMConfig, AssociativeMemoryModule
 from nexus16.factgraph import FactGraph
 from nexus16.hsm import HSMConfig, HolonomicSequenceModel, cayley_transform
 from nexus16.types import Fact, FormattedFact
 from nexus16.utils import exact_match
+from nexus16._validation_chains import (
+    ChainPair,
+    build_synthetic_chains,
+    closed_set_em,
+    split_chains,
+)
 
 
 def run_smoke_validation(artifacts_dir: str | Path = "artifacts") -> dict:
@@ -154,6 +160,115 @@ def _validate_sleep_buffer(n_cycles: int = 10) -> dict:
     }
 
 
+_VALIDATION_PROFILES: dict[str, dict] = {
+    "mini": {"n_chains": 20, "cycles": 2, "holdout": 6, "d_model": 16},
+    "full": {"n_chains": 200, "cycles": 10, "holdout": 40, "d_model": 64},
+}
+
+
+def _run_chain_arm(
+    *,
+    arm: str,
+    seed: int,
+    n_chains: int,
+    cycles: int,
+    holdout: int,
+    d_model: int,
+    device: torch.device | None = None,
+) -> dict:
+    from nexus16.sleep import SleepEngine
+
+    if arm not in {"a", "b"}:
+        raise ValueError(f"arm must be 'a' or 'b', got {arm!r}")
+    torch.manual_seed(seed)
+    device = device or torch.device("cpu")
+    chain_ratio = 0.0 if arm == "a" else 0.5
+    chain_ratio_min = 0.0 if arm == "a" else 0.25
+
+    chains = build_synthetic_chains(n_chains, seed)
+    train, test = split_chains(chains, holdout, seed)
+
+    fg = FactGraph()
+    hsm = HolonomicSequenceModel(
+        HSMConfig(d_model=d_model, metric_hidden=d_model, scale_net_hidden=d_model)
+    ).to(device)
+    amm = AssociativeMemoryModule(
+        AMMConfig(n_slots=max(64, n_chains * 2), d_key=d_model, d_value=d_model, top_k_read=5)
+    ).to(device)
+    sleep = SleepEngine(
+        hsm=hsm,
+        amm=amm,
+        factgraph=fg,
+        config={
+            "consolidation": {
+                "chain_ratio": chain_ratio,
+                "chain_ratio_min": chain_ratio_min,
+            }
+        },
+    )
+
+    for ch in train:
+        fg.add_fact(ch.f1)
+        fg.add_fact(ch.f2)
+        sleep.run_acquisition(
+            [
+                FormattedFact(fact=ch.f1, text=ch.f1.as_sentence(), domain="syn"),
+                FormattedFact(fact=ch.f2, text=ch.f2.as_sentence(), domain="syn"),
+            ]
+        )
+
+    final_loss = 0.0
+    final_chain_samples = 0
+    for _ in range(cycles):
+        cons = sleep.run_consolidation()
+        final_loss = float(cons.get("loss", 0.0))
+        final_chain_samples = int(cons.get("chain_samples", 0))
+
+    one_hop_em, two_hop_em = closed_set_em(hsm=hsm, amm=amm, holdout=test, device=device)
+    return {
+        "arm": arm,
+        "seed": seed,
+        "chain_ratio": chain_ratio,
+        "n_train": len(train),
+        "n_holdout": len(test),
+        "cycles": cycles,
+        "d_model": d_model,
+        "one_hop_em": one_hop_em,
+        "two_hop_em": two_hop_em,
+        "final_loss": final_loss,
+        "final_chain_samples": final_chain_samples,
+    }
+
+
+def _validate_chain_replay_2hop_em(
+    seed: int = 0,
+    *,
+    mode: str = "mini",
+    device: torch.device | None = None,
+) -> dict:
+    if mode not in _VALIDATION_PROFILES:
+        raise ValueError(f"mode must be one of {sorted(_VALIDATION_PROFILES)}, got {mode!r}")
+    profile = _VALIDATION_PROFILES[mode]
+    arm_a = _run_chain_arm(arm="a", seed=seed, device=device, **profile)
+    arm_b = _run_chain_arm(arm="b", seed=seed, device=device, **profile)
+    delta_2hop = arm_b["two_hop_em"] - arm_a["two_hop_em"]
+    delta_1hop = arm_b["one_hop_em"] - arm_a["one_hop_em"]
+    return {
+        "mode": mode,
+        "seed": seed,
+        "arm_a": arm_a,
+        "arm_b": arm_b,
+        "arm_a_2hop_em": arm_a["two_hop_em"],
+        "arm_b_2hop_em": arm_b["two_hop_em"],
+        "delta_2hop_em": delta_2hop,
+        "arm_a_1hop_em": arm_a["one_hop_em"],
+        "arm_b_1hop_em": arm_b["one_hop_em"],
+        "delta_1hop_em": delta_1hop,
+        "pass": delta_2hop >= 0.40 and delta_1hop >= -0.05,
+        "diagnostic_pass": delta_2hop >= 0.10,
+    }
+
+
 def _validate_gemini_fixture(config_path: str | Path | None = None) -> dict:
     if not os.getenv("GOOGLE_API_KEY"):
         return {"pass": False, "error": "GOOGLE_API_KEY is required"}
@@ -179,12 +294,14 @@ def run_full_validation(
     smoke = run_smoke_validation(artifacts_dir)
     factgraph = _validate_factgraph_composition()
     sleep = _validate_sleep_buffer()
+    chain_replay = _validate_chain_replay_2hop_em(mode="mini")
     gemini = _validate_gemini_fixture(config_path) if include_gemini else {"pass": None, "skipped": True}
     report = {
         "profile": "full",
         "smoke": smoke,
         "factgraph_composition": factgraph,
         "sleep_buffer": sleep,
+        "chain_replay_composition": chain_replay,
         "gemini_ingestion": gemini,
         "hsm_training_benchmark": {
             "pass": None,
@@ -206,7 +323,12 @@ def run_full_validation(
         },
         "elapsed_seconds": time.time() - start,
     }
-    report["pass"] = bool(smoke and factgraph["pass"] and sleep["pass"] and gemini.get("pass") is not False)
+    report["pass"] = bool(
+        smoke
+        and factgraph["pass"]
+        and sleep["pass"]
+        and gemini.get("pass") is not False
+    )
     artifacts_dir = Path(artifacts_dir)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     (artifacts_dir / "full_validation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
